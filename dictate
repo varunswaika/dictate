@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Hold-to-talk dictation with whisper.cpp, all on this computer. It never types or presses keys: the text goes to the clipboard.
+#   dictate start    Super+D pressed: records. A press while recording stops it instead, in case a release was missed.
+#   dictate stop     Super+D released: transcribes and copies.
+#   dictate file F   prints the text of a recording, to check a clip.
+# A recording stops itself after DICTATE_MAX seconds (300). Each run's audio lives in its own folder under
+# $XDG_RUNTIME_DIR/dictate and is deleted when the run ends. The log there keeps what was heard and how long it took.
+# For tests: DICTATE_SOURCE=<wav> records that file in real time instead of the microphone, and DICTATE_DRY=1 logs the
+# text and the notifications instead of copying and showing them.
+set -u
+dir="${XDG_RUNTIME_DIR:-/tmp}/dictate"; mkdir -p "$dir" && chmod 700 "$dir"
+log="$dir/log"; state="$dir/state"
+share="$HOME/.local/share/whisper-cpp"
+model="${WHISPER_MODEL:-$share/models/ggml-large-v3-turbo-q5_0.bin}"
+vad="${WHISPER_VAD_MODEL:-$share/models/ggml-silero-v6.2.0.bin}"
+# WHISPER_PROMPT: words Whisper should expect, such as names and product names (none by default).
+# --carry-initial-prompt puts it before every 30 s window. Keep the context (-mc) to the prompt's token count + 1, so no
+# text already heard gets back in: that is what lets Whisper loop on a sentence. -mc 0 would drop the prompt as well,
+# since whisper.cpp builds no prompt at all at 0. With no prompt, the context still caps how much past text is reused.
+prompt="${WHISPER_PROMPT:-}"
+ctx="${WHISPER_MAX_CONTEXT:-35}"
+max="${DICTATE_MAX:-300}"
+# Timestamps stay on (no -nt): without them each 30 s window is one segment, words at its edge are lost and loops run on.
+# -sns drops non-speech tokens. The temperature fallback stays at whisper.cpp's default: a window that comes out
+# repetitive or unsure is decoded again at 0.2, 0.4 and so on.
+wargs=(-m "$model" -l en -mc "$ctx" -sns)
+[ -n "$prompt" ] && wargs+=(--prompt "$prompt" --carry-initial-prompt)
+# Silero VAD passes Whisper only speech, so a pause can't turn into "Thank you." or start a loop. The low threshold and
+# half-second padding keep quiet words and the ends of words; only pauses over a second split the speech.
+vargs=(--vad -vm "$vad" -vt 0.2 -vsd 1000 -vp 500)
+
+log() { printf '%s %s\n' "$(date '+%F %T.%3N')" "$*" >> "$log"; }
+now() { local t=$EPOCHREALTIME; echo "${t/,/.}"; }
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.2f", b - a }'; }
+# ours <pid> <text>: true if that process is still ours, so a reused pid is never signalled
+ours() { [ -n "$1" ] && [ -r "/proc/$1/cmdline" ] && tr '\0' ' ' < "/proc/$1/cmdline" | grep -qF -- "$2"; }
+
+# notify <ms> <title> [body]: shows or replaces this run's notification. If no notification daemon answers (mako is
+# down), Hyprland's own notice stands in.
+nid=""
+notify() {
+  if [ -n "${DICTATE_DRY:-}" ]; then log "notify: $2${3:+ | $3}"; return; fi
+  local body=${3:-} id
+  body=${body//&/&amp;}; body=${body//</&lt;}; body=${body//>/&gt;}
+  [ "$nid" = h ] && hyprctl dismissnotify >/dev/null 2>&1
+  if [ "$nid" != h ] && id=$(timeout 2 notify-send -a dictate -p ${nid:+-r "$nid"} -t "$1" "$2" "$body" 2>/dev/null) && [ -n "$id" ]; then
+    nid=$id
+  else
+    hyprctl notify -1 "$1" 0 "$2${3:+  ${3:0:200}}" >/dev/null 2>&1 && nid=h
+  fi
+}
+
+cleaner=$(cat <<'PY'
+import re, sys
+TS = re.compile(r'^\[(\d+):(\d\d):(\d\d\.\d+) --> (\d+):(\d\d):(\d\d\.\d+)\]\s*(.*)$')
+TAG = re.compile(r'^(\s*(\[[^\]]*\]|\([^)]*\)|[♪♫*.,!?…-]))*\s*$')   # [BLANK_AUDIO], (music), a note or bare punctuation
+SILENCE = re.compile(r'^(thank you( very much| so much)?|thanks|you|bye)[.!]*$', re.I)
+NEVER = re.compile(r'^((thanks|thank you)( so much| very much)? for watching|(please )?subscribe( to my channel)?'
+                   r'|subtitles by .*|.*amara\.org.*|for more information,? visit www\.fema\.(org|gov))[.!]*$', re.I)
+sec = lambda h, m, s: int(h) * 3600 + int(m) * 60 + float(s)
+note = lambda s: print('filter: ' + s, file=sys.stderr)
+
+segs = []
+for line in sys.stdin:
+    m = TS.match(line.strip())
+    text, dur = (m[7], sec(*m.groups()[3:6]) - sec(*m.groups()[:3])) if m else (line, None)
+    text = text.strip()
+    if text and not TAG.match(text):
+        segs.append((text, dur))
+# "Thank you." and the like are what Whisper hears in silence: drop one when it is all there is, or when it is shorter
+# than any word, so a real "Thank you." at the end of a dictation stays. (No upper bound: VAD's time map stretches a
+# segment across the pause before it.)
+if len(segs) == 1 and SILENCE.match(segs[0][0]):
+    note(f'dropped {segs[0][0]!r}, the only thing heard'); segs = []
+kept = []
+for t, d in segs:
+    if SILENCE.match(t) and d is not None and d < 0.25:
+        note(f'dropped {t!r} lasting {d:.2f} s')
+    else:
+        kept.append(t)
+sentences = []
+for s in re.split(r'(?<=[.!?])\s+', ' '.join(kept)):
+    if NEVER.match(s.strip()):
+        note(f'dropped {s!r}')
+    elif s.strip():
+        sentences.append(s.strip())
+# a loop comes back once: the same clause 3 or more times in a row, or the same run of 2 to 4 clauses 4 or more times
+# (a sentence said 3 times on purpose is a run of clauses, so it stays)
+clauses = re.split(r'(?<=[.!?,;])\s+', ' '.join(sentences))
+keys = [re.sub(r'[^a-z0-9 ]', '', c.lower()).strip() for c in clauses]
+out, i = [], 0
+while i < len(clauses):
+    for k in range(1, 5):
+        group = keys[i:i + k]
+        if len(group) < k or not all(group):
+            continue
+        r = 1
+        while keys[i + r * k:i + (r + 1) * k] == group:
+            r += 1
+        if r >= (3 if k == 1 else 4):
+            keep = clauses[i:i + k]
+            end = re.search(r'[.!?,;]*$', clauses[i + r * k - 1])[0]
+            keep[-1] = re.sub(r'[.!?,;]*$', '', keep[-1]) + end
+            note(f'{r} repeats of {" ".join(keep)!r} kept once')
+            out += keep; i += r * k
+            break
+    else:
+        out.append(clauses[i]); i += 1
+text = ' '.join(out)
+# the same with no punctuation: 2 to 8 words 3 or more times in a row
+loop = re.compile(r"\b((?:[\w']+\W+){1,7}?[\w']+)(?:\W+\1\b){2,}", re.I)
+if loop.search(text):
+    note(f'unpunctuated loop of {loop.search(text)[1]!r} kept once'); text = loop.sub(r'\1', text)
+print(re.sub(r'\s+', ' ', text).strip())
+PY
+)
+
+# heard <wav>: prints what was said, cleaned; logs Whisper's own text and how long it took
+heard() {
+  local t1 raw rc err notes speech
+  err=$(mktemp "$dir/err.XXXXXX"); notes=$(mktemp "$dir/notes.XXXXXX")
+  exec 8>"$dir/whisper.lock"; flock -w 300 8   # one at a time, so texts reach the clipboard in the order spoken
+  t1=$(now)
+  raw=$(timeout 180 whisper-cli "${wargs[@]}" "${vargs[@]}" -f "$1" 2>"$err"); rc=$?
+  exec 8>&-
+  if [ $rc -ne 0 ]; then
+    log "whisper-cli failed ($rc) after $(since "$t1")s: $(grep -v -E '^\s*$' "$err" | tail -n 4 | tr '\n' ' ')"
+    rm -f "$err" "$notes"; return 2
+  fi
+  speech=$(grep -o -m1 'total duration of speech segments: [0-9.]*' "$err" | grep -o '[0-9.]*$')
+  log "whisper took $(since "$t1")s on ${speech:-no} s of speech; it said: $(printf '%s' "$raw" | sed -E 's/^\[[^]]*\] *//' | tr '\n' ' ' | cut -c1-3000)"
+  printf '%s\n' "$raw" | python3 -I -c "$cleaner" 2>"$notes"; rc=$?
+  [ -s "$notes" ] && while IFS= read -r l; do log "$l"; done < "$notes"
+  rm -f "$err" "$notes"
+  return $(( rc ? 2 : 0 ))
+}
+
+read_state() { read -r id pid run nid wd < "$state"; [ "$nid" = - ] && nid=""; wav="$run/rec.wav"; }
+
+# end_recording press|auto|"": under the lock, stops the recorder and its watchdog and forgets the run
+end_recording() {
+  [ -z "$1" ] && sleep 0.25   # on release, the last syllable is still on its way from the microphone
+  if ours "$pid" "$wav"; then
+    kill -INT "$pid"   # SIGINT lets the recorder finish the WAV header
+    for _ in $(seq 60); do ours "$pid" "$wav" || break; sleep 0.05; done
+    ours "$pid" "$wav" && { log "recorder didn't stop, killing it"; kill -KILL "$pid"; }
+  fi
+  [ "$1" != auto ] && ours "$wd" dictate && kill "$wd" 2>/dev/null
+  rm -f "$state"
+  trap 'rm -rf "$run"' EXIT   # this run's audio goes when this process ends, however it ends
+  trap 'exit 1' INT TERM HUP
+}
+
+transcribe() {
+  local bytes text rc
+  bytes=$(stat -c %s "$wav" 2>/dev/null || echo 0)
+  if [ "$bytes" -lt 9644 ]; then   # under 0.3 s of 16 kHz 16-bit audio
+    log "run $id: too short ($bytes bytes)$([ -s "$run/rec.err" ] && echo "; recorder said: $(head -c 300 "$run/rec.err" | tr '\n' ' ')")"
+    notify 1500 "Heard nothing"; return
+  fi
+  log "run $id: $(( (bytes - 44) / 32000 )) s recorded"
+  notify 60000 "Transcribing…"
+  text=$(heard "$wav"); rc=$?
+  if [ $rc -ne 0 ]; then notify 5000 "Dictation failed" "See $log"; return; fi
+  if [ -z "$text" ]; then log "run $id: heard nothing"; notify 1500 "Heard nothing"; return; fi
+  if [ -n "${DICTATE_DRY:-}" ]; then
+    printf '%s\n' "$text" >> "$dir/dry.out"
+  elif ! printf '%s' "$text" | wl-copy; then
+    log "run $id: wl-copy failed"; notify 5000 "Couldn't copy" "$text"; return
+  fi
+  log "run $id: copied: $text"
+  notify 4000 "Copied" "$text"
+}
+
+# watchdog <id>: stops that run after $max seconds, if it is still recording
+watchdog() {
+  exec 9>&-
+  local s
+  trap 'kill "$s" 2>/dev/null; exit 0' TERM
+  sleep "$max" & s=$!
+  wait "$s"
+  exec "$0" stop "$1"
+}
+
+# warm: once per boot, while you talk, load the model and build the GPU shaders, so the first text isn't slow
+warm() {
+  [ -e "$dir/warm" ] && return
+  : > "$dir/warm"
+  [ -s "$share/hush.wav" ] || ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=16000:cl=mono -t 1 -c:a pcm_s16le -y "$share/hush.wav"
+  ( exec 9>&-; t=$(now); nice timeout 60 whisper-cli "${wargs[@]}" -f "$share/hush.wav" >/dev/null 2>&1; log "warm-up took $(since "$t")s" ) &
+}
+
+tidy() {
+  find "$dir" -maxdepth 1 -name 'run.*' -mmin +$(( max / 60 + 30 )) -exec rm -rf {} + 2>/dev/null
+  [ "$(stat -c %s "$log" 2>/dev/null || echo 0)" -gt 1000000 ] && tail -n 3000 "$log" > "$log.new" && mv "$log.new" "$log"
+}
+
+start() {
+  local t0; t0=$(now)
+  exec 9>"$dir/lock"; flock -w 10 9 || { log "start: lock busy"; exit 1; }
+  if [ -s "$state" ]; then
+    read_state; log "run $id: pressed while recording, so stopping it"
+    end_recording press; exec 9>&-; transcribe; return
+  fi
+  # a release launched after this press but given the lock first means the key is already up: a tap, nothing to record.
+  # The 0.05 s slack covers start-up jitter, and is too short for a release before the press to cancel it.
+  if [ -f "$dir/released" ] && awk -v r="$(cat "$dir/released")" -v s="$t0" 'BEGIN { exit !(r > s - 0.05) }'; then
+    rm -f "$dir/released"; log "tap: released before recording began"; return
+  fi
+  rm -f "$dir/released"
+  id=$(date +%s%N); run="$dir/run.$id"; wav="$run/rec.wav"; mkdir -m 700 "$run"
+  if [ -n "${DICTATE_SOURCE:-}" ]; then
+    ffmpeg -nostdin -v error -re -i "$DICTATE_SOURCE" -ar 16000 -ac 1 -c:a pcm_s16le -y "$wav" 2>"$run/rec.err" 9>&- &
+  else
+    pw-record --rate 16000 --channels 1 --format s16 "$wav" 2>"$run/rec.err" 9>&- &
+  fi
+  pid=$!
+  watchdog "$id" & wd=$!
+  notify $(( max * 1000 )) "Listening…"
+  echo "$id $pid $run ${nid:--} $wd" > "$state"
+  log "run $id: listening"
+  tidy
+  warm
+}
+
+stop() {
+  local t0 auto=${1:-}; t0=$(now)
+  exec 9>"$dir/lock"; flock -w 10 9 || { log "stop: lock busy"; exit 1; }
+  if [ ! -s "$state" ]; then
+    [ -z "$auto" ] && echo "$t0" > "$dir/released"
+    return
+  fi
+  read_state
+  if [ -n "$auto" ]; then
+    [ "$auto" = "$id" ] || return
+    log "run $id: still recording after ${max}s, so stopping it"
+  fi
+  end_recording "${auto:+auto}"; exec 9>&-
+  transcribe
+}
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop "${2:-}" ;;
+  file) [ -r "${2:-}" ] || { echo "usage: dictate file <wav>" >&2; exit 2; }; id="file"; heard "$2" ;;
+  *) echo "usage: dictate start|stop|file <wav>" >&2; exit 2 ;;
+esac
