@@ -1,7 +1,10 @@
-.PHONY: check lint
+.PHONY: check lint test
 
 check:
-	bash -n dictate
+	bash -n dictate tests/run.sh
 
 lint:
-	shellcheck dictate
+	shellcheck dictate tests/run.sh
+
+test:
+	tests/run.sh

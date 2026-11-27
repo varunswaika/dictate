@@ -3,6 +3,7 @@
 #   dictate start    Super+D pressed: records. A press while recording stops it instead, in case a release was missed.
 #   dictate stop     Super+D released: transcribes and copies.
 #   dictate file F   prints the text of a recording, to check a clip.
+#   dictate clean    filters Whisper's output on stdin the way a dictation does, for the tests.
 # A recording stops itself after DICTATE_MAX seconds (300). Each run's audio lives in its own folder under
 # $XDG_RUNTIME_DIR/dictate and is deleted when the run ends. The log there keeps what was heard and how long it took.
 # For tests: DICTATE_SOURCE=<wav> records that file in real time instead of the microphone, and DICTATE_DRY=1 logs the
@@ -108,7 +109,8 @@ while i < len(clauses):
         out.append(clauses[i]); i += 1
 text = ' '.join(out)
 # the same with no punctuation: 2 to 8 words 3 or more times in a row
-loop = re.compile(r"\b((?:[\w']+\W+){1,7}?[\w']+)(?:\W+\1\b){2,}", re.I)
+gap = r"[^\w'.!?,;]+"   # space between words with no clause mark in it; punctuated repeats were judged above
+loop = re.compile(rf"\b((?:[\w']+{gap}){{1,7}}?[\w']+)(?:{gap}\1\b){{2,}}", re.I)
 if loop.search(text):
     note(f'unpunctuated loop of {loop.search(text)[1]!r} kept once'); text = loop.sub(r'\1', text)
 print(re.sub(r'\s+', ' ', text).strip())
@@ -242,6 +244,7 @@ stop() {
 case "${1:-start}" in
   start) start ;;
   stop) stop "${2:-}" ;;
+  clean) python3 -I -c "$cleaner" ;;
   file) [ -r "${2:-}" ] || { echo "usage: dictate file <wav>" >&2; exit 2; }; id="file"; heard "$2" ;;
-  *) echo "usage: dictate start|stop|file <wav>" >&2; exit 2 ;;
+  *) echo "usage: dictate start|stop|file <wav>|clean" >&2; exit 2 ;;
 esac

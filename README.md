@@ -40,13 +40,14 @@ Settings, all optional:
 ```sh
 make check    # bash syntax check
 make lint     # ShellCheck
+make test     # needs ffmpeg
 ```
 
-Nothing tests the speech path yet.
+`make test` checks the filter on sample Whisper output, then runs a whole dictation, start to stop, with a stand-in for `whisper-cli`: the text is copied, silence copies nothing, and the recording is deleted afterwards. If the models are installed, it also has Whisper transcribe `tests/jfk.wav`, which is in the public domain (from whisper.cpp's samples). CI runs everything except that last test.
 
 ## Status
 
-Working, as of 26 November 2026. See [STATUS.md](STATUS.md).
+Complete, as of 27 November 2026. See [STATUS.md](STATUS.md).
 
 ## Licence
 
