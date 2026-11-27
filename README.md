@@ -45,6 +45,16 @@ make test     # needs ffmpeg
 
 `make test` checks the filter on sample Whisper output, then runs a whole dictation, start to stop, with a stand-in for `whisper-cli`: the text is copied, silence copies nothing, and the recording is deleted afterwards. If the models are installed, it also has Whisper transcribe `tests/jfk.wav`, which is in the public domain (from whisper.cpp's samples). CI runs everything except that last test.
 
+## Layout
+
+```
+dictate        the script: start, stop, the Whisper call and the silence filter
+tests/run.sh   the tests; with the models installed, also transcribes jfk.wav
+tests/jfk.wav  a short speech clip for that test
+Makefile       check (bash -n), lint (shellcheck), test
+STATUS.md      state and what is next
+```
+
 ## Status
 
 Complete, as of 27 November 2026. See [STATUS.md](STATUS.md).
