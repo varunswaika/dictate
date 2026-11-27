@@ -85,13 +85,13 @@ for s in re.split(r'(?<=[.!?])\s+', ' '.join(kept)):
         note(f'dropped {s!r}')
     elif s.strip():
         sentences.append(s.strip())
-# a loop comes back once: the same clause 3 or more times in a row, or the same run of 2 to 4 clauses 4 or more times
+# a loop comes back once: the same clause 3 or more times in a row, or the same run of 2 to 8 clauses 4 or more times
 # (a sentence said 3 times on purpose is a run of clauses, so it stays)
 clauses = re.split(r'(?<=[.!?,;])\s+', ' '.join(sentences))
 keys = [re.sub(r'[^a-z0-9 ]', '', c.lower()).strip() for c in clauses]
 out, i = [], 0
 while i < len(clauses):
-    for k in range(1, 5):
+    for k in range(1, 9):
         group = keys[i:i + k]
         if len(group) < k or not all(group):
             continue

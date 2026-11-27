@@ -30,6 +30,9 @@ clean "drops subtitle credits" "$(seg 00.000 03.000 'Hello. Thanks for watching!
 clean "keeps a looped clause once" "$(seg 00.000 03.000 'Go on. Go on. Go on. Go on.')" "Go on."
 clean "keeps a sentence said three times on purpose" \
   "$(seg 00.000 03.000 'Yes, we can. Yes, we can. Yes, we can.')" "Yes, we can. Yes, we can. Yes, we can."
+clean "keeps a looped run of five clauses once" \
+  "$(seg 00.000 03.000 'One, two, three, four, five. One, two, three, four, five. One, two, three, four, five. One, two, three, four, five.')" \
+  "One, two, three, four, five."
 clean "keeps an unpunctuated loop once" "$(seg 00.000 03.000 'and then and then and then we left')" "and then we left"
 
 # A whole dictation with a stand-in for whisper-cli, which prints $STUB_SAYS.
