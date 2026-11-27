@@ -35,6 +35,15 @@ Settings, all optional:
 - `DICTATE_MAX`: the longest recording, in seconds (300).
 - `DICTATE_SOURCE=clip.wav` and `DICTATE_DRY=1`: for tests, record a file instead of the microphone, and log instead of copying.
 
+## Test
+
+```sh
+make check    # bash syntax check
+make lint     # ShellCheck
+```
+
+Nothing tests the speech path yet.
+
 ## Status
 
 Working, as of 26 November 2026. See [STATUS.md](STATUS.md).
