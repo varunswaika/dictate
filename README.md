@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.png" alt="Pixel art: a microphone sends sound waves past a keyboard with one key held down, and the words land on a clipboard" width="100%"></p>
+
 # dictate
 
 Hold-to-talk dictation for Linux. Hold a key, speak, let go, and the text is on the clipboard. It runs whisper.cpp on your own computer, so no audio leaves it. It never types or presses keys for you.
