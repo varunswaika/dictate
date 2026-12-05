@@ -2,7 +2,7 @@
 
 Hold-to-talk dictation for Linux: hold a key, speak, let go, and the text is on the clipboard. It runs whisper.cpp on your own computer, so no audio leaves it.
 
-<img src="docs/banner.png" alt="Pixel art: a microphone sends sound waves past a keyboard with one key held down, and the words land on a clipboard" width="100%">
+![Pixel art: a microphone sends sound waves past a keyboard with one key held down, and the words land on a clipboard](docs/banner.png)
 
 ## Try it
 
@@ -27,9 +27,9 @@ bindr = SUPER, D, exec, dictate stop
 ## Build and test
 
 ```sh
-make check    # bash syntax check
-make lint     # ShellCheck
 make test     # the filter and a whole dictation; needs ffmpeg
+make check    # bash syntax check, then the tests (what CI runs)
+make lint     # ShellCheck
 ```
 
-MIT licence.
+Status: [STATUS.md](STATUS.md). MIT licence.
